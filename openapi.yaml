@@ -651,6 +651,12 @@ paths:
       tags: [credit_notes]
       operationId: updateCreditNote
       summary: Update a credit note (also used for soft-delete via vis_state)
+      description: >-
+        LIVE 2026-08-02: the soft-delete form (`{ credit_note: { vis_state: 1 } }`)
+        returns a result WITHOUT a credit-note object — the SDK's response
+        transform dereferences `result.credit_notes` and crashes on it
+        ("Cannot read properties of undefined (reading 'id')"), so the MCP
+        issues this PUT raw and ignores the body on success.
       requestBody:
         required: true
         content:
@@ -659,7 +665,10 @@ paths:
               $ref: "#/components/schemas/CreditNoteRequest"
       responses:
         "200":
-          description: The updated credit note
+          description: >-
+            The updated credit note (under the SINGULAR `credit_note` key —
+            see CreditNoteResponse). For the vis_state soft-delete form the
+            result carries no credit-note object.
           content:
             application/json:
               schema:
@@ -1740,10 +1749,14 @@ paths:
       operationId: updateCallback
       summary: Update / verify / resend a callback
       description: >-
-        A single `PUT` is overloaded by the SDK. `callbacks.update` sends
-        `{ callback: { uri, event } }`; `callbacks.verify` sends
-        `{ callback: { verifier } }`; `callbacks.resendVerification` sends
-        `{ callback: { resend: true } }`.
+        A single `PUT` is overloaded — exactly one body shape per operation:
+        update sends `{ callback: { uri?, event? } }` (the MCP requires at
+        least one field); verify sends `{ callback: { verifier } }`; resend
+        sends `{ callback: { resend: true } }`. As of 2026-08-02 the MCP sends
+        these bodies raw rather than via the SDK (the SDK response transform
+        already unwraps `result.callback`, and the tools' second unwrap
+        returned undefined — see freshbooks-mcp #108). Response wrapper
+        live-verified as `response.result.callback` (singular).
       requestBody:
         required: true
         content:
@@ -2690,12 +2703,22 @@ components:
         vis_state: { $ref: "#/components/schemas/VisState" }
     CreditNoteRequest:
       type: object
-      required: [credit_notes]
+      description: >-
+        LIVE-CORRECTED 2026-08-02: the wire wrapper is the SINGULAR
+        `credit_note`. The SDK's transformCreditNoteRequest sends the plural
+        `credit_notes`, which the API REJECTS on create ("'clientid' is a
+        required field"); the MCP builds this body itself and POSTs/PUTs raw
+        (an earlier revision of this schema followed the SDK and was wrong).
+      required: [credit_note]
       properties:
-        credit_notes: { $ref: "#/components/schemas/CreditNoteWrite" }
+        credit_note: { $ref: "#/components/schemas/CreditNoteWrite" }
     CreditNoteResponse:
       type: object
-      description: "Both single and list responses read from the plural `credit_notes` key."
+      description: >-
+        Response wrapper key differs by verb (LIVE 2026-08-02): GET single and
+        list read from the PLURAL `credit_notes` key; POST/PUT return the
+        SINGULAR `credit_note` key; the vis_state soft-delete PUT returns a
+        result with NEITHER. Both keys are modeled optional here.
       properties:
         response:
           type: object
@@ -2704,6 +2727,7 @@ components:
               type: object
               properties:
                 credit_notes: { $ref: "#/components/schemas/CreditNote" }
+                credit_note: { $ref: "#/components/schemas/CreditNote" }
     CreditNoteListResponse:
       type: object
       properties:
@@ -3411,8 +3435,9 @@ components:
     CallbackMutationRequest:
       type: object
       description: >-
-        Overloaded PUT body. Exactly one shape is sent depending on the SDK
-        method invoked.
+        Overloaded PUT body. Exactly one shape is sent per operation (update /
+        verify / resend). Sent raw by the MCP as of 2026-08-02; shapes match
+        the SDK's transformCallback*Request functions.
       required: [callback]
       properties:
         callback:

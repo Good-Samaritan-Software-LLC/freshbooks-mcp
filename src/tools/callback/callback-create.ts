@@ -9,6 +9,7 @@ import { CallbackCreateInputSchema, CallbackSingleOutputSchema } from "./schemas
 import { ErrorHandler } from "../../errors/error-handler.js";
 import { ToolContext } from "../../errors/types.js";
 import { FreshBooksClientWrapper } from "../../client/index.js";
+import { extractRawCallback, mapRawCallback } from "./raw-callback.js";
 
 /**
  * Tool definition for callback_create
@@ -70,24 +71,19 @@ createdAt, updatedAt.`,
           );
         }
 
-        // Prepare callback data
-        const callbackData = {
-          event,
-          uri,
-        };
+        // Raw fetch — see raw-callback.ts for why the SDK path is bypassed.
+        const result = await client.executeRawWithRetry(
+          'POST',
+          `/events/account/${accountId}/events/callbacks`,
+          { callback: { event, uri } },
+          'callback_create'
+        );
 
-        const result = await client.executeWithRetry('callback_create', async (fbClient) => {
-          const response = await fbClient.callbacks.create(callbackData as any, accountId);
+        if (!result.ok) {
+          throw result.error ?? new Error('Callback creation failed');
+        }
 
-          if (!response.ok) {
-            throw response.error;
-          }
-
-          return response.data;
-        });
-
-        // Extract callback data
-        return (result as any).callback;
+        return mapRawCallback(extractRawCallback(result.data, 'callback_create'));
       }
     );
 

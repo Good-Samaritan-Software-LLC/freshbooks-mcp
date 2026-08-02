@@ -9,6 +9,7 @@ import { CallbackVerifyInputSchema, CallbackVerifyOutputSchema } from "./schemas
 import { ErrorHandler } from "../../errors/error-handler.js";
 import { ToolContext } from "../../errors/types.js";
 import { FreshBooksClientWrapper } from "../../client/index.js";
+import { extractRawCallback, mapRawCallback } from "./raw-callback.js";
 
 /**
  * Tool definition for callback_verify
@@ -62,18 +63,20 @@ RETURNS:
       async (input: z.infer<typeof CallbackVerifyInputSchema>, _context: ToolContext) => {
         const { accountId, callbackId, verifier } = input;
 
-        const result = await client.executeWithRetry('callback_verify', async (fbClient) => {
-          const response = await fbClient.callbacks.verify(accountId, String(callbackId), verifier);
+        // Raw fetch — see raw-callback.ts for why the SDK path is bypassed.
+        // The events API verifies ownership via PUT { callback: { verifier } }.
+        const result = await client.executeRawWithRetry(
+          'PUT',
+          `/events/account/${accountId}/events/callbacks/${callbackId}`,
+          { callback: { verifier } },
+          'callback_verify'
+        );
 
-          if (!response.ok) {
-            throw response.error;
-          }
+        if (!result.ok) {
+          throw result.error ?? new Error('Callback verification failed');
+        }
 
-          return response.data;
-        });
-
-        // Extract callback data
-        const callback = (result as any).callback;
+        const callback = mapRawCallback(extractRawCallback(result.data, 'callback_verify'));
 
         return {
           success: true,

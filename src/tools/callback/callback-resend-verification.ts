@@ -9,6 +9,7 @@ import { CallbackResendVerificationInputSchema, CallbackSingleOutputSchema } fro
 import { ErrorHandler } from "../../errors/error-handler.js";
 import { ToolContext } from "../../errors/types.js";
 import { FreshBooksClientWrapper } from "../../client/index.js";
+import { extractRawCallback, mapRawCallback } from "./raw-callback.js";
 
 /**
  * Tool definition for callback_resend_verification
@@ -62,18 +63,20 @@ Still unverified until callback_verify is called with the new code.`,
       async (input: z.infer<typeof CallbackResendVerificationInputSchema>, _context: ToolContext) => {
         const { accountId, callbackId } = input;
 
-        const result = await client.executeWithRetry('callback_resend_verification', async (fbClient) => {
-          const response = await fbClient.callbacks.resendVerification(accountId, String(callbackId));
+        // Raw fetch — see raw-callback.ts for why the SDK path is bypassed.
+        // The events API triggers a re-send via PUT { callback: { resend: true } }.
+        const result = await client.executeRawWithRetry(
+          'PUT',
+          `/events/account/${accountId}/events/callbacks/${callbackId}`,
+          { callback: { resend: true } },
+          'callback_resend_verification'
+        );
 
-          if (!response.ok) {
-            throw response.error;
-          }
+        if (!result.ok) {
+          throw result.error ?? new Error('Callback verification resend failed');
+        }
 
-          return response.data;
-        });
-
-        // Extract callback data
-        return (result as any).callback;
+        return mapRawCallback(extractRawCallback(result.data, 'callback_resend_verification'));
       }
     );
 

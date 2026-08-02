@@ -9,6 +9,7 @@ import { CallbackUpdateInputSchema, CallbackSingleOutputSchema } from "./schemas
 import { ErrorHandler } from "../../errors/error-handler.js";
 import { ToolContext } from "../../errors/types.js";
 import { FreshBooksClientWrapper } from "../../client/index.js";
+import { extractRawCallback, mapRawCallback } from "./raw-callback.js";
 
 /**
  * Tool definition for callback_update
@@ -56,6 +57,15 @@ Updated callback: id, event, uri, verified (bool), createdAt, updatedAt.`,
       async (input: z.infer<typeof CallbackUpdateInputSchema>, _context: ToolContext) => {
         const { accountId, callbackId, ...updates } = input;
 
+        // Require at least one field to update — a bodiless PUT is a no-op the
+        // events API answers inconsistently, so reject it up front.
+        if (updates.event === undefined && updates.uri === undefined) {
+          throw ErrorHandler.createValidationError(
+            'At least one of event or uri must be provided',
+            { tool: 'callback_update', accountId, entityId: callbackId }
+          );
+        }
+
         // Validate HTTPS if URI is being updated
         if (updates.uri && !updates.uri.startsWith('https://')) {
           throw ErrorHandler.createValidationError(
@@ -64,18 +74,25 @@ Updated callback: id, event, uri, verified (bool), createdAt, updatedAt.`,
           );
         }
 
-        const result = await client.executeWithRetry('callback_update', async (fbClient) => {
-          const response = await fbClient.callbacks.update(updates as any, accountId, String(callbackId));
+        // Raw fetch — see raw-callback.ts for why the SDK path is bypassed.
+        // Send only the fields being changed.
+        const result = await client.executeRawWithRetry(
+          'PUT',
+          `/events/account/${accountId}/events/callbacks/${callbackId}`,
+          {
+            callback: {
+              ...(updates.event !== undefined ? { event: updates.event } : {}),
+              ...(updates.uri !== undefined ? { uri: updates.uri } : {}),
+            },
+          },
+          'callback_update'
+        );
 
-          if (!response.ok) {
-            throw response.error;
-          }
+        if (!result.ok) {
+          throw result.error ?? new Error('Callback update failed');
+        }
 
-          return response.data;
-        });
-
-        // Extract callback data
-        return (result as any).callback;
+        return mapRawCallback(extractRawCallback(result.data, 'callback_update'));
       }
     );
 

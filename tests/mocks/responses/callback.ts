@@ -61,8 +61,28 @@ export function createRawCallback(overrides: Record<string, unknown> = {}) {
     event: overrides.event ?? 'invoice.create',
     uri: overrides.uri ?? 'https://example.com/webhooks',
     verified: overrides.verified ?? false,
+    created_at: overrides.created_at ?? '2024-01-15 10:00:00',
     updated_at: overrides.updated_at ?? '2024-01-15 10:00:00',
     ...overrides,
+  };
+}
+
+/**
+ * Mock raw events-API single-callback response (the wire shape the single/
+ * create/update/resend/verify tools consume via `executeRawWithRetry`):
+ * `{ ok, status, data: { response: { result: { callback: {...} } } } }`.
+ */
+export function mockCallbackSingleRawResponse(overrides: Record<string, unknown> = {}) {
+  return {
+    ok: true,
+    status: 200,
+    data: {
+      response: {
+        result: {
+          callback: createRawCallback(overrides),
+        },
+      },
+    },
   };
 }
 

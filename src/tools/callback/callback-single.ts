@@ -9,6 +9,7 @@ import { CallbackSingleInputSchema, CallbackSingleOutputSchema } from "./schemas
 import { ErrorHandler } from "../../errors/error-handler.js";
 import { ToolContext } from "../../errors/types.js";
 import { FreshBooksClientWrapper } from "../../client/index.js";
+import { extractRawCallback, mapRawCallback } from "./raw-callback.js";
 
 /**
  * Tool definition for callback_single
@@ -47,18 +48,19 @@ Callback object: id, event, uri, verified (bool), createdAt, updatedAt.`,
       async (input: z.infer<typeof CallbackSingleInputSchema>, _context: ToolContext) => {
         const { accountId, callbackId } = input;
 
-        const result = await client.executeWithRetry('callback_single', async (fbClient) => {
-          const response = await fbClient.callbacks.single(accountId, String(callbackId));
+        // Raw fetch — see raw-callback.ts for why the SDK path is bypassed.
+        const result = await client.executeRawWithRetry(
+          'GET',
+          `/events/account/${accountId}/events/callbacks/${callbackId}`,
+          undefined,
+          'callback_single'
+        );
 
-          if (!response.ok) {
-            throw response.error;
-          }
+        if (!result.ok) {
+          throw result.error ?? new Error('Callback lookup failed');
+        }
 
-          return response.data;
-        });
-
-        // Extract callback data
-        return (result as any).callback;
+        return mapRawCallback(extractRawCallback(result.data, 'callback_single'));
       }
     );
 

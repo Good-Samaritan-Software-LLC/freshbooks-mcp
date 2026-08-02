@@ -1,12 +1,15 @@
 /**
  * Tests for callback_resend_verification tool
+ *
+ * callback_resend_verification bypasses the SDK and PUTs to the raw events API
+ * directly via executeRawWithRetry (see src/tools/callback/raw-callback.ts).
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { callbackResendVerificationTool } from '../../../src/tools/callback/callback-resend-verification.js';
 import { createMockClientWrapper } from '../../mocks/client.js';
 import {
-  mockCallbackResendVerificationResponse,
+  mockCallbackSingleRawResponse,
   mockCallbackNotFoundError,
   mockCallbackAlreadyVerifiedError,
   mockCallbackUnreachableEndpointError,
@@ -31,16 +34,9 @@ describe('callback_resend_verification tool', () => {
 
   describe('successful operations', () => {
     it('should resend verification successfully', async () => {
-      const mockResponse = mockCallbackResendVerificationResponse(12345);
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 12345, verified: false })
+      );
 
       const result = await callbackResendVerificationTool.execute(
         {
@@ -54,17 +50,30 @@ describe('callback_resend_verification tool', () => {
       expect(result.verified).toBe(false);
     });
 
-    it('should return unverified callback after resend', async () => {
-      const mockResponse = mockCallbackResendVerificationResponse(67890);
+    it('should send the resend flag to the raw events API', async () => {
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 12345, verified: false })
+      );
 
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      await callbackResendVerificationTool.execute(
+        {
+          accountId: 'ABC123',
+          callbackId: 12345,
+        },
+        mockClient as any
+      );
+
+      const [method, path, body, operation] = mockClient.executeRawWithRetry.mock.calls[0];
+      expect(method).toBe('PUT');
+      expect(path).toBe('/events/account/ABC123/events/callbacks/12345');
+      expect(body).toEqual({ callback: { resend: true } });
+      expect(operation).toBe('callback_resend_verification');
+    });
+
+    it('should return unverified callback after resend', async () => {
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 67890, verified: false })
+      );
 
       const result = await callbackResendVerificationTool.execute(
         {
@@ -85,16 +94,9 @@ describe('callback_resend_verification tool', () => {
       const callbackIds = [12345, 67890, 11111, 99999];
 
       for (const callbackId of callbackIds) {
-        const mockResponse = mockCallbackResendVerificationResponse(callbackId);
-
-        mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-          const client = {
-            callbacks: {
-              resendVerification: vi.fn().mockResolvedValue(mockResponse),
-            },
-          };
-          return apiCall(client);
-        });
+        mockClient.executeRawWithRetry.mockResolvedValue(
+          mockCallbackSingleRawResponse({ callbackid: callbackId, verified: false })
+        );
 
         const result = await callbackResendVerificationTool.execute(
           {
@@ -110,16 +112,13 @@ describe('callback_resend_verification tool', () => {
     });
 
     it('should update callback timestamp after resend', async () => {
-      const mockResponse = mockCallbackResendVerificationResponse(12345);
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: 12345,
+          verified: false,
+          updated_at: '2024-02-01 08:15:00',
+        })
+      );
 
       const result = await callbackResendVerificationTool.execute(
         {
@@ -129,20 +128,13 @@ describe('callback_resend_verification tool', () => {
         mockClient as any
       );
 
-      expect(result.updatedAt).toBeDefined();
+      expect(result.updatedAt).toBe('2024-02-01T08:15:00.000Z');
     });
 
     it('should handle resend across different accounts', async () => {
-      const mockResponse = mockCallbackResendVerificationResponse(12345);
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 12345, verified: false })
+      );
 
       const result1 = await callbackResendVerificationTool.execute(
         {
@@ -163,18 +155,21 @@ describe('callback_resend_verification tool', () => {
       );
 
       expect(result2.id).toBe(12345);
+
+      const paths = mockClient.executeRawWithRetry.mock.calls.map((call) => call[1]);
+      expect(paths).toEqual([
+        '/events/account/ACCOUNT1/events/callbacks/12345',
+        '/events/account/ACCOUNT2/events/callbacks/12345',
+      ]);
     });
   });
 
   describe('error handling', () => {
     it('should handle callback not found error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockCallbackNotFoundError(99999)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 404,
+        error: mockCallbackNotFoundError(99999).error,
       });
 
       await expect(
@@ -189,13 +184,10 @@ describe('callback_resend_verification tool', () => {
     });
 
     it('should handle already verified callback error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockCallbackAlreadyVerifiedError(12345)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 400,
+        error: mockCallbackAlreadyVerifiedError(12345).error,
       });
 
       await expect(
@@ -210,17 +202,10 @@ describe('callback_resend_verification tool', () => {
     });
 
     it('should handle unreachable endpoint error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi
-              .fn()
-              .mockResolvedValue(
-                mockCallbackUnreachableEndpointError('https://example.com/webhooks')
-              ),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 400,
+        error: mockCallbackUnreachableEndpointError('https://example.com/webhooks').error,
       });
 
       await expect(
@@ -235,13 +220,10 @@ describe('callback_resend_verification tool', () => {
     });
 
     it('should handle unauthorized error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockUnauthorizedError()),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 401,
+        error: mockUnauthorizedError().error,
       });
 
       await expect(
@@ -256,13 +238,10 @@ describe('callback_resend_verification tool', () => {
     });
 
     it('should handle forbidden error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockForbiddenError('callback')),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 403,
+        error: mockForbiddenError('callback').error,
       });
 
       await expect(
@@ -277,13 +256,10 @@ describe('callback_resend_verification tool', () => {
     });
 
     it('should handle rate limit error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockRateLimitError(60)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 429,
+        error: mockRateLimitError(60).error,
       });
 
       await expect(
@@ -298,13 +274,10 @@ describe('callback_resend_verification tool', () => {
     });
 
     it('should handle server error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockServerError()),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 500,
+        error: mockServerError().error,
       });
 
       await expect(
@@ -319,7 +292,7 @@ describe('callback_resend_verification tool', () => {
     });
 
     it('should handle network timeout', async () => {
-      mockClient.executeWithRetry.mockRejectedValueOnce(mockNetworkTimeoutError());
+      mockClient.executeRawWithRetry.mockRejectedValueOnce(mockNetworkTimeoutError());
 
       await expect(
         callbackResendVerificationTool.execute(
@@ -333,13 +306,10 @@ describe('callback_resend_verification tool', () => {
     });
 
     it('should handle invalid account error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockInvalidAccountError('ABC123')),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 403,
+        error: mockInvalidAccountError('ABC123').error,
       });
 
       await expect(
@@ -354,15 +324,10 @@ describe('callback_resend_verification tool', () => {
     });
 
     it('should handle endpoint temporarily unavailable error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi
-              .fn()
-              .mockResolvedValue(mockBadRequestError('Endpoint temporarily unavailable')),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 400,
+        error: mockBadRequestError('Endpoint temporarily unavailable').error,
       });
 
       await expect(
@@ -428,16 +393,9 @@ describe('callback_resend_verification tool', () => {
   describe('edge cases', () => {
     it('should handle very large callback IDs', async () => {
       const largeId = 999999999;
-      const mockResponse = mockCallbackResendVerificationResponse(largeId);
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: largeId, verified: false })
+      );
 
       const result = await callbackResendVerificationTool.execute(
         {
@@ -451,16 +409,9 @@ describe('callback_resend_verification tool', () => {
     });
 
     it('should handle minimum callback ID', async () => {
-      const mockResponse = mockCallbackResendVerificationResponse(1);
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 1, verified: false })
+      );
 
       const result = await callbackResendVerificationTool.execute(
         {
@@ -474,16 +425,9 @@ describe('callback_resend_verification tool', () => {
     });
 
     it('should handle multiple consecutive resend requests', async () => {
-      const mockResponse = mockCallbackResendVerificationResponse(12345);
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 12345, verified: false })
+      );
 
       // First resend
       const result1 = await callbackResendVerificationTool.execute(
@@ -518,17 +462,9 @@ describe('callback_resend_verification tool', () => {
       ];
 
       for (const event of eventTypes) {
-        const mockResponse = mockCallbackResendVerificationResponse(12345);
-        mockResponse.data.callback.event = event;
-
-        mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-          const client = {
-            callbacks: {
-              resendVerification: vi.fn().mockResolvedValue(mockResponse),
-            },
-          };
-          return apiCall(client);
-        });
+        mockClient.executeRawWithRetry.mockResolvedValue(
+          mockCallbackSingleRawResponse({ callbackid: 12345, event, verified: false })
+        );
 
         const result = await callbackResendVerificationTool.execute(
           {
@@ -543,18 +479,14 @@ describe('callback_resend_verification tool', () => {
     });
 
     it('should preserve callback URI and event after resend', async () => {
-      const mockResponse = mockCallbackResendVerificationResponse(12345);
-      mockResponse.data.callback.uri = 'https://example.com/webhooks';
-      mockResponse.data.callback.event = 'invoice.create';
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            resendVerification: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: 12345,
+          uri: 'https://example.com/webhooks',
+          event: 'invoice.create',
+          verified: false,
+        })
+      );
 
       const result = await callbackResendVerificationTool.execute(
         {

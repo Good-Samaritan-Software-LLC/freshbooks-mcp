@@ -9,6 +9,7 @@ import { CallbackListInputSchema, CallbackListOutputSchema } from "./schemas.js"
 import { ErrorHandler } from "../../errors/error-handler.js";
 import { ToolContext } from "../../errors/types.js";
 import { FreshBooksClientWrapper } from "../../client/index.js";
+import { mapRawCallback } from "./raw-callback.js";
 
 /**
  * Tool definition for callback_list
@@ -83,16 +84,9 @@ createdAt, updatedAt. Pagination: {page, pages, perPage, total}.`,
         const apiResult = (result.data as any)?.response?.result ?? {};
         const rawCallbacks: any[] = Array.isArray(apiResult.callbacks) ? apiResult.callbacks : [];
 
-        const callbacks = rawCallbacks.map((cb) => ({
-          id: cb.callbackid,
-          event: cb.event,
-          uri: cb.uri,
-          verified: cb.verified,
-          // Pass dates through a guard: valid → ISO 8601, unparseable → raw string
-          // (never throw). The events API emits SQL-style "YYYY-MM-DD HH:mm:ss".
-          createdAt: safeIsoDate(cb.created_at),
-          updatedAt: safeIsoDate(cb.updated_at),
-        }));
+        // mapRawCallback guards dates: valid → ISO 8601, unparseable → raw string
+        // (never throw). The events API emits SQL-style "YYYY-MM-DD HH:mm:ss".
+        const callbacks = rawCallbacks.map(mapRawCallback);
 
         return {
           callbacks,
@@ -109,30 +103,3 @@ createdAt, updatedAt. Pagination: {page, pages, perPage, total}.`,
     return handler(input, { accountId: input.accountId });
   },
 };
-
-/**
- * Convert a FreshBooks date string to ISO 8601, or pass it through unchanged if
- * it cannot be parsed. Never throws — this is the guard that prevents one bad
- * `updated_at` from crashing the entire callback list (#70).
- *
- * FreshBooks events API emits SQL-style "YYYY-MM-DD HH:mm:ss" (UTC). We treat a
- * bare SQL timestamp as UTC by appending "Z" before parsing.
- */
-function safeIsoDate(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value.trim() === '') {
-    return undefined;
-  }
-
-  // Normalize "YYYY-MM-DD HH:mm:ss" → "YYYY-MM-DDTHH:mm:ssZ" for Date parsing.
-  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)
-    ? `${value.replace(' ', 'T')}Z`
-    : value;
-
-  const parsed = new Date(normalized);
-  if (Number.isNaN(parsed.getTime())) {
-    // Unparseable — return the original string rather than crashing.
-    return value;
-  }
-
-  return parsed.toISOString();
-}

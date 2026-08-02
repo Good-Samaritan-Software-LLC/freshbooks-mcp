@@ -1,12 +1,15 @@
 /**
  * Tests for callback_single tool
+ *
+ * callback_single bypasses the SDK and reads the raw events API directly via
+ * executeRawWithRetry (see src/tools/callback/raw-callback.ts for why).
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { callbackSingleTool } from '../../../src/tools/callback/callback-single.js';
 import { createMockClientWrapper } from '../../mocks/client.js';
 import {
-  mockCallbackSingleResponse,
+  mockCallbackSingleRawResponse,
   mockCallbackNotFoundError,
 } from '../../mocks/responses/callback.js';
 import {
@@ -28,21 +31,14 @@ describe('callback_single tool', () => {
 
   describe('successful operations', () => {
     it('should return a single callback', async () => {
-      const mockResponse = mockCallbackSingleResponse({
-        id: 12345,
-        event: 'invoice.create',
-        uri: 'https://example.com/webhooks',
-        verified: true,
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            single: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: 12345,
+          event: 'invoice.create',
+          uri: 'https://example.com/webhooks',
+          verified: true,
+        })
+      );
 
       const result = await callbackSingleTool.execute(
         { accountId: 'ABC123', callbackId: 12345 },
@@ -55,20 +51,30 @@ describe('callback_single tool', () => {
       expect(result.verified).toBe(true);
     });
 
-    it('should return unverified callback', async () => {
-      const mockResponse = mockCallbackSingleResponse({
-        id: 67890,
-        verified: false,
-      });
+    it('should call the raw events API with the correct request', async () => {
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 12345 })
+      );
 
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            single: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      await callbackSingleTool.execute(
+        { accountId: 'ABC123', callbackId: 12345 },
+        mockClient as any
+      );
+
+      const [method, path, body, operation] = mockClient.executeRawWithRetry.mock.calls[0];
+      expect(method).toBe('GET');
+      expect(path).toBe('/events/account/ABC123/events/callbacks/12345');
+      expect(body).toBeUndefined();
+      expect(operation).toBe('callback_single');
+    });
+
+    it('should return unverified callback', async () => {
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: 67890,
+          verified: false,
+        })
+      );
 
       const result = await callbackSingleTool.execute(
         { accountId: 'ABC123', callbackId: 67890 },
@@ -80,23 +86,16 @@ describe('callback_single tool', () => {
     });
 
     it('should return callback with all properties', async () => {
-      const mockResponse = mockCallbackSingleResponse({
-        id: 99999,
-        event: 'payment.create',
-        uri: 'https://myapp.com/webhooks',
-        verified: true,
-        createdAt: '2024-01-01T00:00:00Z',
-        updatedAt: '2024-01-15T12:30:00Z',
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            single: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: 99999,
+          event: 'payment.create',
+          uri: 'https://myapp.com/webhooks',
+          verified: true,
+          created_at: '2024-01-01 00:00:00',
+          updated_at: '2024-01-15 12:30:00',
+        })
+      );
 
       const result = await callbackSingleTool.execute(
         { accountId: 'ABC123', callbackId: 99999 },
@@ -107,8 +106,8 @@ describe('callback_single tool', () => {
       expect(result).toHaveProperty('event');
       expect(result).toHaveProperty('uri');
       expect(result).toHaveProperty('verified');
-      expect(result).toHaveProperty('createdAt');
-      expect(result).toHaveProperty('updatedAt');
+      expect(result.createdAt).toBe('2024-01-01T00:00:00.000Z');
+      expect(result.updatedAt).toBe('2024-01-15T12:30:00.000Z');
     });
 
     it('should handle various event types', async () => {
@@ -121,16 +120,9 @@ describe('callback_single tool', () => {
       ];
 
       for (const event of eventTypes) {
-        const mockResponse = mockCallbackSingleResponse({ event });
-
-        mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-          const client = {
-            callbacks: {
-              single: vi.fn().mockResolvedValue(mockResponse),
-            },
-          };
-          return apiCall(client);
-        });
+        mockClient.executeRawWithRetry.mockResolvedValue(
+          mockCallbackSingleRawResponse({ event })
+        );
 
         const result = await callbackSingleTool.execute(
           { accountId: 'ABC123', callbackId: 12345 },
@@ -144,13 +136,10 @@ describe('callback_single tool', () => {
 
   describe('error handling', () => {
     it('should handle callback not found error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            single: vi.fn().mockResolvedValue(mockCallbackNotFoundError(99999)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 404,
+        error: mockCallbackNotFoundError(99999).error,
       });
 
       await expect(
@@ -159,13 +148,10 @@ describe('callback_single tool', () => {
     });
 
     it('should handle unauthorized error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            single: vi.fn().mockResolvedValue(mockUnauthorizedError()),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 401,
+        error: mockUnauthorizedError().error,
       });
 
       await expect(
@@ -174,13 +160,10 @@ describe('callback_single tool', () => {
     });
 
     it('should handle forbidden error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            single: vi.fn().mockResolvedValue(mockForbiddenError('callback')),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 403,
+        error: mockForbiddenError('callback').error,
       });
 
       await expect(
@@ -189,13 +172,10 @@ describe('callback_single tool', () => {
     });
 
     it('should handle rate limit error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            single: vi.fn().mockResolvedValue(mockRateLimitError(60)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 429,
+        error: mockRateLimitError(60).error,
       });
 
       await expect(
@@ -204,13 +184,10 @@ describe('callback_single tool', () => {
     });
 
     it('should handle server error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            single: vi.fn().mockResolvedValue(mockServerError()),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 500,
+        error: mockServerError().error,
       });
 
       await expect(
@@ -218,8 +195,16 @@ describe('callback_single tool', () => {
       ).rejects.toThrow();
     });
 
+    it('should throw a default error when no error is provided', async () => {
+      mockClient.executeRawWithRetry.mockResolvedValue({ ok: false, status: 500 });
+
+      await expect(
+        callbackSingleTool.execute({ accountId: 'ABC123', callbackId: 12345 }, mockClient as any)
+      ).rejects.toThrow();
+    });
+
     it('should handle network timeout', async () => {
-      mockClient.executeWithRetry.mockRejectedValueOnce(mockNetworkTimeoutError());
+      mockClient.executeRawWithRetry.mockRejectedValueOnce(mockNetworkTimeoutError());
 
       await expect(
         callbackSingleTool.execute({ accountId: 'ABC123', callbackId: 12345 }, mockClient as any)
@@ -227,13 +212,10 @@ describe('callback_single tool', () => {
     });
 
     it('should handle invalid account error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            single: vi.fn().mockResolvedValue(mockInvalidAccountError('ABC123')),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 403,
+        error: mockInvalidAccountError('ABC123').error,
       });
 
       await expect(
@@ -267,18 +249,11 @@ describe('callback_single tool', () => {
 
   describe('edge cases', () => {
     it('should handle callback with special characters in URI', async () => {
-      const mockResponse = mockCallbackSingleResponse({
-        uri: 'https://example.com/webhooks?token=abc123&id=xyz',
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            single: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          uri: 'https://example.com/webhooks?token=abc123&id=xyz',
+        })
+      );
 
       const result = await callbackSingleTool.execute(
         { accountId: 'ABC123', callbackId: 12345 },
@@ -290,18 +265,11 @@ describe('callback_single tool', () => {
     });
 
     it('should handle callback with complex event names', async () => {
-      const mockResponse = mockCallbackSingleResponse({
-        event: 'expense_category.update',
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            single: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          event: 'expense_category.update',
+        })
+      );
 
       const result = await callbackSingleTool.execute(
         { accountId: 'ABC123', callbackId: 12345 },
@@ -313,16 +281,9 @@ describe('callback_single tool', () => {
 
     it('should handle very large callback IDs', async () => {
       const largeId = 999999999;
-      const mockResponse = mockCallbackSingleResponse({ id: largeId });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            single: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: largeId })
+      );
 
       const result = await callbackSingleTool.execute(
         { accountId: 'ABC123', callbackId: largeId },
@@ -330,6 +291,18 @@ describe('callback_single tool', () => {
       );
 
       expect(result.id).toBe(largeId);
+    });
+
+    it('should throw when the response carries no callback object', async () => {
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: true,
+        status: 200,
+        data: { response: { result: {} } },
+      });
+
+      await expect(
+        callbackSingleTool.execute({ accountId: 'ABC123', callbackId: 12345 }, mockClient as any)
+      ).rejects.toThrow();
     });
   });
 });

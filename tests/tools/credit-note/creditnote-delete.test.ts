@@ -1,12 +1,15 @@
 /**
  * Tests for creditnote_delete tool
+ *
+ * creditnote_delete bypasses the SDK (whose delete transform crashes on the
+ * delete-style PUT response) and issues the vis_state PUT directly via
+ * executeRawWithRetry.
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { creditnoteDeleteTool } from '../../../src/tools/credit-note/creditnote-delete.js';
 import { createMockClientWrapper } from '../../mocks/client.js';
 import {
-  mockCreditNoteDeleteResponse,
   mockCreditNoteNotFoundError,
   mockCreditNoteAlreadyAppliedError,
 } from '../../mocks/responses/credit-note.js';
@@ -16,6 +19,15 @@ import {
   mockServerError,
   mockNetworkTimeoutError,
 } from '../../mocks/errors/freshbooks-errors.js';
+
+/** Raw response for a successful vis_state delete PUT. */
+function rawDeleteResponse() {
+  return {
+    ok: true,
+    status: 200,
+    data: { response: { result: {} } },
+  };
+}
 
 describe('creditnote_delete tool', () => {
   let mockClient: ReturnType<typeof createMockClientWrapper>;
@@ -27,16 +39,7 @@ describe('creditnote_delete tool', () => {
 
   describe('successful operations', () => {
     it('should delete a credit note by ID', async () => {
-      const mockResponse = mockCreditNoteDeleteResponse();
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          creditNotes: {
-            delete: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(rawDeleteResponse());
 
       const result = await creditnoteDeleteTool.execute(
         { accountId: 'ABC123', creditNoteId: 12345 },
@@ -48,16 +51,7 @@ describe('creditnote_delete tool', () => {
     });
 
     it('should return success with the correct credit note ID', async () => {
-      const mockResponse = mockCreditNoteDeleteResponse();
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          creditNotes: {
-            delete: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(rawDeleteResponse());
 
       const result = await creditnoteDeleteTool.execute(
         { accountId: 'XYZ789', creditNoteId: 67890 },
@@ -69,36 +63,27 @@ describe('creditnote_delete tool', () => {
     });
 
     it('should call API with correct parameters', async () => {
-      const mockResponse = mockCreditNoteDeleteResponse();
-      const deleteFn = vi.fn().mockResolvedValue(mockResponse);
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          creditNotes: {
-            delete: deleteFn,
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(rawDeleteResponse());
 
       await creditnoteDeleteTool.execute(
         { accountId: 'ABC123', creditNoteId: 12345 },
         mockClient as any
       );
 
-      expect(deleteFn).toHaveBeenCalledWith('ABC123', '12345');
+      const [method, path, body, operation] = mockClient.executeRawWithRetry.mock.calls[0];
+      expect(method).toBe('PUT');
+      expect(path).toBe('/accounting/account/ABC123/credit_notes/credit_notes/12345');
+      expect(body).toEqual({ credit_note: { vis_state: 1 } });
+      expect(operation).toBe('creditnote_delete');
     });
   });
 
   describe('error handling', () => {
     it('should handle not found error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          creditNotes: {
-            delete: vi.fn().mockResolvedValue(mockCreditNoteNotFoundError(99999)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 404,
+        error: mockCreditNoteNotFoundError(99999).error,
       });
 
       await expect(
@@ -110,13 +95,10 @@ describe('creditnote_delete tool', () => {
     });
 
     it('should handle unauthorized error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          creditNotes: {
-            delete: vi.fn().mockResolvedValue(mockUnauthorizedError()),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 401,
+        error: mockUnauthorizedError().error,
       });
 
       await expect(
@@ -128,13 +110,10 @@ describe('creditnote_delete tool', () => {
     });
 
     it('should handle rate limit error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          creditNotes: {
-            delete: vi.fn().mockResolvedValue(mockRateLimitError(60)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 429,
+        error: mockRateLimitError(60).error,
       });
 
       await expect(
@@ -146,13 +125,10 @@ describe('creditnote_delete tool', () => {
     });
 
     it('should handle server error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          creditNotes: {
-            delete: vi.fn().mockResolvedValue(mockServerError()),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 500,
+        error: mockServerError().error,
       });
 
       await expect(
@@ -163,8 +139,19 @@ describe('creditnote_delete tool', () => {
       ).rejects.toThrow();
     });
 
+    it('should throw a default error when no error is provided', async () => {
+      mockClient.executeRawWithRetry.mockResolvedValue({ ok: false, status: 500 });
+
+      await expect(
+        creditnoteDeleteTool.execute(
+          { accountId: 'ABC123', creditNoteId: 12345 },
+          mockClient as any
+        )
+      ).rejects.toThrow();
+    });
+
     it('should handle network timeout', async () => {
-      mockClient.executeWithRetry.mockRejectedValueOnce(mockNetworkTimeoutError());
+      mockClient.executeRawWithRetry.mockRejectedValueOnce(mockNetworkTimeoutError());
 
       await expect(
         creditnoteDeleteTool.execute(
@@ -175,13 +162,10 @@ describe('creditnote_delete tool', () => {
     });
 
     it('should handle already applied credit note error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          creditNotes: {
-            delete: vi.fn().mockResolvedValue(mockCreditNoteAlreadyAppliedError(12345)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 400,
+        error: mockCreditNoteAlreadyAppliedError(12345).error,
       });
 
       await expect(

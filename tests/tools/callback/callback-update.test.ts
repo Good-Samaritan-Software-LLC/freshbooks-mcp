@@ -1,14 +1,16 @@
 /**
  * Tests for callback_update tool
+ *
+ * callback_update bypasses the SDK and PUTs to the raw events API directly via
+ * executeRawWithRetry (see src/tools/callback/raw-callback.ts for why).
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { callbackUpdateTool } from '../../../src/tools/callback/callback-update.js';
 import { createMockClientWrapper } from '../../mocks/client.js';
 import {
-  mockCallbackUpdateResponse,
+  mockCallbackSingleRawResponse,
   mockCallbackNotFoundError,
-  mockCallbackValidationError,
 } from '../../mocks/responses/callback.js';
 import {
   mockUnauthorizedError,
@@ -29,18 +31,12 @@ describe('callback_update tool', () => {
 
   describe('successful operations', () => {
     it('should update callback event', async () => {
-      const mockResponse = mockCallbackUpdateResponse(12345, {
-        event: 'payment.create',
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: 12345,
+          event: 'payment.create',
+        })
+      );
 
       const result = await callbackUpdateTool.execute(
         {
@@ -55,21 +51,39 @@ describe('callback_update tool', () => {
       expect(result.event).toBe('payment.create');
     });
 
+    it('should send only the provided fields to the raw events API', async () => {
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: 12345,
+          event: 'payment.create',
+        })
+      );
+
+      await callbackUpdateTool.execute(
+        {
+          accountId: 'ABC123',
+          callbackId: 12345,
+          event: 'payment.create',
+        },
+        mockClient as any
+      );
+
+      const [method, path, body, operation] = mockClient.executeRawWithRetry.mock.calls[0];
+      expect(method).toBe('PUT');
+      expect(path).toBe('/events/account/ABC123/events/callbacks/12345');
+      expect(body).toEqual({ callback: { event: 'payment.create' } });
+      expect(operation).toBe('callback_update');
+    });
+
     it('should update callback URI', async () => {
       const newUri = 'https://newapp.com/webhooks';
-      const mockResponse = mockCallbackUpdateResponse(12345, {
-        uri: newUri,
-        verified: false, // URI change resets verification
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: 12345,
+          uri: newUri,
+          verified: false, // URI change resets verification
+        })
+      );
 
       const result = await callbackUpdateTool.execute(
         {
@@ -82,23 +96,20 @@ describe('callback_update tool', () => {
 
       expect(result.uri).toBe(newUri);
       expect(result.verified).toBe(false);
+
+      const [, , body] = mockClient.executeRawWithRetry.mock.calls[0];
+      expect(body).toEqual({ callback: { uri: newUri } });
     });
 
     it('should update both event and URI', async () => {
       const newUri = 'https://updated.com/webhooks';
-      const mockResponse = mockCallbackUpdateResponse(12345, {
-        event: 'invoice.update',
-        uri: newUri,
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: 12345,
+          event: 'invoice.update',
+          uri: newUri,
+        })
+      );
 
       const result = await callbackUpdateTool.execute(
         {
@@ -112,23 +123,20 @@ describe('callback_update tool', () => {
 
       expect(result.event).toBe('invoice.update');
       expect(result.uri).toBe(newUri);
+
+      const [, , body] = mockClient.executeRawWithRetry.mock.calls[0];
+      expect(body).toEqual({ callback: { event: 'invoice.update', uri: newUri } });
     });
 
     it('should update event without affecting URI', async () => {
-      const mockResponse = mockCallbackUpdateResponse(12345, {
-        event: 'client.create',
-        uri: 'https://example.com/webhooks', // Original URI
-        verified: true, // Event change doesn't reset verification
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: 12345,
+          event: 'client.create',
+          uri: 'https://example.com/webhooks', // Original URI
+          verified: true, // Event change doesn't reset verification
+        })
+      );
 
       const result = await callbackUpdateTool.execute(
         {
@@ -144,19 +152,13 @@ describe('callback_update tool', () => {
     });
 
     it('should preserve other fields when updating', async () => {
-      const mockResponse = mockCallbackUpdateResponse(12345, {
-        event: 'payment.update',
-        createdAt: '2024-01-01T00:00:00Z',
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: 12345,
+          event: 'payment.update',
+          created_at: '2024-01-01 00:00:00',
+        })
+      );
 
       const result = await callbackUpdateTool.execute(
         {
@@ -167,7 +169,7 @@ describe('callback_update tool', () => {
         mockClient as any
       );
 
-      expect(result.createdAt).toBe('2024-01-01T00:00:00Z');
+      expect(result.createdAt).toBe('2024-01-01T00:00:00.000Z');
       expect(result.updatedAt).toBeDefined();
     });
   });
@@ -184,6 +186,8 @@ describe('callback_update tool', () => {
           mockClient as any
         )
       ).rejects.toThrow();
+
+      expect(mockClient.executeRawWithRetry).not.toHaveBeenCalled();
     });
 
     it('should reject invalid URI format', async () => {
@@ -237,40 +241,26 @@ describe('callback_update tool', () => {
     });
 
     it('should require at least one update field', async () => {
-      // Can't update with no fields specified
-      const mockResponse = mockCallbackUpdateResponse(12345, {});
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockResponse),
+      await expect(
+        callbackUpdateTool.execute(
+          {
+            accountId: 'ABC123',
+            callbackId: 12345,
           },
-        };
-        return apiCall(client);
-      });
+          mockClient as any
+        )
+      ).rejects.toThrow('At least one of event or uri must be provided');
 
-      // Should still work, but effectively a no-op
-      const result = await callbackUpdateTool.execute(
-        {
-          accountId: 'ABC123',
-          callbackId: 12345,
-        },
-        mockClient as any
-      );
-
-      expect(result.id).toBe(12345);
+      expect(mockClient.executeRawWithRetry).not.toHaveBeenCalled();
     });
   });
 
   describe('error handling', () => {
     it('should handle callback not found error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockCallbackNotFoundError(99999)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 404,
+        error: mockCallbackNotFoundError(99999).error,
       });
 
       await expect(
@@ -286,13 +276,10 @@ describe('callback_update tool', () => {
     });
 
     it('should handle unauthorized error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockUnauthorizedError()),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 401,
+        error: mockUnauthorizedError().error,
       });
 
       await expect(
@@ -308,13 +295,10 @@ describe('callback_update tool', () => {
     });
 
     it('should handle forbidden error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockForbiddenError('callback')),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 403,
+        error: mockForbiddenError('callback').error,
       });
 
       await expect(
@@ -330,13 +314,10 @@ describe('callback_update tool', () => {
     });
 
     it('should handle rate limit error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockRateLimitError(60)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 429,
+        error: mockRateLimitError(60).error,
       });
 
       await expect(
@@ -352,13 +333,10 @@ describe('callback_update tool', () => {
     });
 
     it('should handle server error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockServerError()),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 500,
+        error: mockServerError().error,
       });
 
       await expect(
@@ -374,7 +352,7 @@ describe('callback_update tool', () => {
     });
 
     it('should handle network timeout', async () => {
-      mockClient.executeWithRetry.mockRejectedValueOnce(mockNetworkTimeoutError());
+      mockClient.executeRawWithRetry.mockRejectedValueOnce(mockNetworkTimeoutError());
 
       await expect(
         callbackUpdateTool.execute(
@@ -389,13 +367,10 @@ describe('callback_update tool', () => {
     });
 
     it('should handle invalid account error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockInvalidAccountError('ABC123')),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 403,
+        error: mockInvalidAccountError('ABC123').error,
       });
 
       await expect(
@@ -413,18 +388,12 @@ describe('callback_update tool', () => {
 
   describe('edge cases', () => {
     it('should handle updating to complex event names', async () => {
-      const mockResponse = mockCallbackUpdateResponse(12345, {
-        event: 'expense_category.update',
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: 12345,
+          event: 'expense_category.update',
+        })
+      );
 
       const result = await callbackUpdateTool.execute(
         {
@@ -440,16 +409,9 @@ describe('callback_update tool', () => {
 
     it('should handle URIs with query parameters', async () => {
       const uri = 'https://example.com/webhooks?token=xyz789';
-      const mockResponse = mockCallbackUpdateResponse(12345, { uri });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 12345, uri })
+      );
 
       const result = await callbackUpdateTool.execute(
         {
@@ -465,16 +427,9 @@ describe('callback_update tool', () => {
 
     it('should handle URIs with port numbers', async () => {
       const uri = 'https://example.com:9443/webhooks';
-      const mockResponse = mockCallbackUpdateResponse(12345, { uri });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 12345, uri })
+      );
 
       const result = await callbackUpdateTool.execute(
         {
@@ -490,18 +445,12 @@ describe('callback_update tool', () => {
 
     it('should handle very large callback IDs', async () => {
       const largeId = 999999999;
-      const mockResponse = mockCallbackUpdateResponse(largeId, {
-        event: 'invoice.create',
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            update: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: largeId,
+          event: 'invoice.create',
+        })
+      );
 
       const result = await callbackUpdateTool.execute(
         {

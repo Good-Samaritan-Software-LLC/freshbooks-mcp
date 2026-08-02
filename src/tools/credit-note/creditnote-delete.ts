@@ -53,15 +53,22 @@ RETURNS:
       async (input: z.infer<typeof CreditNoteDeleteInputSchema>, _context: ToolContext) => {
         const { accountId, creditNoteId } = input;
 
-        await client.executeWithRetry('creditnote_delete', async (fbClient) => {
-          const response = await fbClient.creditNotes.delete(accountId, String(creditNoteId));
+        // The SDK's creditNotes.delete crashes: its response transform reads
+        // `result.credit_notes.id`, but the delete-style PUT response doesn't
+        // carry a `credit_notes` object ("Cannot read properties of undefined
+        // (reading 'id')", live-reproduced). Issue the vis_state delete
+        // directly, matching creditnote_update's raw PUT (singular
+        // `credit_note` wrapper, live-verified).
+        const result = await client.executeRawWithRetry(
+          'PUT',
+          `/accounting/account/${accountId}/credit_notes/credit_notes/${creditNoteId}`,
+          { credit_note: { vis_state: 1 } },
+          'creditnote_delete'
+        );
 
-          if (!response.ok) {
-            throw response.error;
-          }
-
-          return response.data;
-        });
+        if (!result.ok) {
+          throw result.error ?? new Error('Credit note deletion failed');
+        }
 
         return {
           success: true,

@@ -1,15 +1,17 @@
 /**
  * Tests for callback_create tool
+ *
+ * callback_create bypasses the SDK and posts to the raw events API directly via
+ * executeRawWithRetry (see src/tools/callback/raw-callback.ts for why).
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { callbackCreateTool } from '../../../src/tools/callback/callback-create.js';
 import { createMockClientWrapper } from '../../mocks/client.js';
 import {
-  mockCallbackCreateResponse,
+  mockCallbackSingleRawResponse,
   mockCallbackDuplicateError,
   mockCallbackUnreachableEndpointError,
-  mockCallbackValidationError,
 } from '../../mocks/responses/callback.js';
 import {
   mockUnauthorizedError,
@@ -18,7 +20,6 @@ import {
   mockNetworkTimeoutError,
   mockInvalidAccountError,
   mockValidationError,
-  mockBadRequestError,
 } from '../../mocks/errors/freshbooks-errors.js';
 
 describe('callback_create tool', () => {
@@ -31,19 +32,14 @@ describe('callback_create tool', () => {
 
   describe('successful operations', () => {
     it('should create a callback with required fields', async () => {
-      const mockResponse = mockCallbackCreateResponse({
-        event: 'invoice.create',
-        uri: 'https://example.com/webhooks',
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: 99999,
+          event: 'invoice.create',
+          uri: 'https://example.com/webhooks',
+          verified: false,
+        })
+      );
 
       const result = await callbackCreateTool.execute(
         {
@@ -60,20 +56,40 @@ describe('callback_create tool', () => {
       expect(result.verified).toBe(false); // New callbacks start unverified
     });
 
-    it('should create callback for payment events', async () => {
-      const mockResponse = mockCallbackCreateResponse({
-        event: 'payment.create',
-        uri: 'https://myapp.com/webhooks',
-      });
+    it('should call the raw events API with the correct request', async () => {
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          callbackid: 99999,
+          event: 'invoice.create',
+          uri: 'https://example.com/webhooks',
+        })
+      );
 
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
+      await callbackCreateTool.execute(
+        {
+          accountId: 'ABC123',
+          event: 'invoice.create',
+          uri: 'https://example.com/webhooks',
+        },
+        mockClient as any
+      );
+
+      const [method, path, body, operation] = mockClient.executeRawWithRetry.mock.calls[0];
+      expect(method).toBe('POST');
+      expect(path).toBe('/events/account/ABC123/events/callbacks');
+      expect(body).toEqual({
+        callback: { event: 'invoice.create', uri: 'https://example.com/webhooks' },
       });
+      expect(operation).toBe('callback_create');
+    });
+
+    it('should create callback for payment events', async () => {
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          event: 'payment.create',
+          uri: 'https://myapp.com/webhooks',
+        })
+      );
 
       const result = await callbackCreateTool.execute(
         {
@@ -88,19 +104,12 @@ describe('callback_create tool', () => {
     });
 
     it('should create callback for time_entry events', async () => {
-      const mockResponse = mockCallbackCreateResponse({
-        event: 'time_entry.update',
-        uri: 'https://timetracker.com/webhooks',
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          event: 'time_entry.update',
+          uri: 'https://timetracker.com/webhooks',
+        })
+      );
 
       const result = await callbackCreateTool.execute(
         {
@@ -115,19 +124,12 @@ describe('callback_create tool', () => {
     });
 
     it('should create callback for client events', async () => {
-      const mockResponse = mockCallbackCreateResponse({
-        event: 'client.create',
-        uri: 'https://crm.com/webhooks',
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          event: 'client.create',
+          uri: 'https://crm.com/webhooks',
+        })
+      );
 
       const result = await callbackCreateTool.execute(
         {
@@ -143,16 +145,9 @@ describe('callback_create tool', () => {
 
     it('should accept URIs with query parameters', async () => {
       const uri = 'https://example.com/webhooks?token=abc123';
-      const mockResponse = mockCallbackCreateResponse({ uri });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ uri })
+      );
 
       const result = await callbackCreateTool.execute(
         {
@@ -168,16 +163,9 @@ describe('callback_create tool', () => {
 
     it('should accept URIs with port numbers', async () => {
       const uri = 'https://example.com:8443/webhooks';
-      const mockResponse = mockCallbackCreateResponse({ uri });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ uri })
+      );
 
       const result = await callbackCreateTool.execute(
         {
@@ -204,6 +192,9 @@ describe('callback_create tool', () => {
           mockClient as any
         )
       ).rejects.toThrow();
+
+      // Validation happens before any API call
+      expect(mockClient.executeRawWithRetry).not.toHaveBeenCalled();
     });
 
     it('should reject URIs without protocol', async () => {
@@ -284,13 +275,10 @@ describe('callback_create tool', () => {
 
   describe('error handling', () => {
     it('should handle duplicate callback error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockCallbackDuplicateError('invoice.create')),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 409,
+        error: mockCallbackDuplicateError('invoice.create').error,
       });
 
       await expect(
@@ -307,13 +295,10 @@ describe('callback_create tool', () => {
 
     it('should handle unreachable endpoint error', async () => {
       const uri = 'https://unreachable.example.com/webhooks';
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockCallbackUnreachableEndpointError(uri)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 400,
+        error: mockCallbackUnreachableEndpointError(uri).error,
       });
 
       await expect(
@@ -329,13 +314,10 @@ describe('callback_create tool', () => {
     });
 
     it('should handle unauthorized error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockUnauthorizedError()),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 401,
+        error: mockUnauthorizedError().error,
       });
 
       await expect(
@@ -351,13 +333,10 @@ describe('callback_create tool', () => {
     });
 
     it('should handle rate limit error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockRateLimitError(60)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 429,
+        error: mockRateLimitError(60).error,
       });
 
       await expect(
@@ -373,13 +352,10 @@ describe('callback_create tool', () => {
     });
 
     it('should handle server error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockServerError()),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 500,
+        error: mockServerError().error,
       });
 
       await expect(
@@ -395,7 +371,7 @@ describe('callback_create tool', () => {
     });
 
     it('should handle network timeout', async () => {
-      mockClient.executeWithRetry.mockRejectedValueOnce(mockNetworkTimeoutError());
+      mockClient.executeRawWithRetry.mockRejectedValueOnce(mockNetworkTimeoutError());
 
       await expect(
         callbackCreateTool.execute(
@@ -410,13 +386,10 @@ describe('callback_create tool', () => {
     });
 
     it('should handle invalid account error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockInvalidAccountError('ABC123')),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 403,
+        error: mockInvalidAccountError('ABC123').error,
       });
 
       await expect(
@@ -432,13 +405,10 @@ describe('callback_create tool', () => {
     });
 
     it('should handle invalid event type error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockValidationError('event', 'Invalid event type')),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 422,
+        error: mockValidationError('event', 'Invalid event type').error,
       });
 
       await expect(
@@ -457,16 +427,9 @@ describe('callback_create tool', () => {
   describe('edge cases', () => {
     it('should handle URIs with subdomains', async () => {
       const uri = 'https://webhooks.api.example.com/callbacks';
-      const mockResponse = mockCallbackCreateResponse({ uri });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ uri })
+      );
 
       const result = await callbackCreateTool.execute(
         {
@@ -482,16 +445,9 @@ describe('callback_create tool', () => {
 
     it('should handle URIs with deep paths', async () => {
       const uri = 'https://example.com/api/v2/integrations/freshbooks/webhooks';
-      const mockResponse = mockCallbackCreateResponse({ uri });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ uri })
+      );
 
       const result = await callbackCreateTool.execute(
         {
@@ -506,18 +462,11 @@ describe('callback_create tool', () => {
     });
 
     it('should handle complex event names with underscores', async () => {
-      const mockResponse = mockCallbackCreateResponse({
-        event: 'expense_category.delete',
-      });
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            create: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({
+          event: 'expense_category.delete',
+        })
+      );
 
       const result = await callbackCreateTool.execute(
         {

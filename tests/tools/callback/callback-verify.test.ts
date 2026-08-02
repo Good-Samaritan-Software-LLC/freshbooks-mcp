@@ -1,12 +1,15 @@
 /**
  * Tests for callback_verify tool
+ *
+ * callback_verify bypasses the SDK and PUTs the verifier to the raw events API
+ * directly via executeRawWithRetry (see src/tools/callback/raw-callback.ts).
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { callbackVerifyTool } from '../../../src/tools/callback/callback-verify.js';
 import { createMockClientWrapper } from '../../mocks/client.js';
 import {
-  mockCallbackVerifyResponse,
+  mockCallbackSingleRawResponse,
   mockCallbackNotFoundError,
   mockCallbackInvalidVerifierError,
   mockCallbackAlreadyVerifiedError,
@@ -31,16 +34,9 @@ describe('callback_verify tool', () => {
 
   describe('successful operations', () => {
     it('should verify a callback successfully', async () => {
-      const mockResponse = mockCallbackVerifyResponse(12345, true);
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 12345, verified: true })
+      );
 
       const result = await callbackVerifyTool.execute(
         {
@@ -56,6 +52,27 @@ describe('callback_verify tool', () => {
       expect(result.callbackId).toBe(12345);
     });
 
+    it('should send the verifier to the raw events API', async () => {
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 12345, verified: true })
+      );
+
+      await callbackVerifyTool.execute(
+        {
+          accountId: 'ABC123',
+          callbackId: 12345,
+          verifier: 'abc123xyz789',
+        },
+        mockClient as any
+      );
+
+      const [method, path, body, operation] = mockClient.executeRawWithRetry.mock.calls[0];
+      expect(method).toBe('PUT');
+      expect(path).toBe('/events/account/ABC123/events/callbacks/12345');
+      expect(body).toEqual({ callback: { verifier: 'abc123xyz789' } });
+      expect(operation).toBe('callback_verify');
+    });
+
     it('should handle verification with different verifier formats', async () => {
       const verifiers = [
         'abc123xyz',
@@ -67,16 +84,9 @@ describe('callback_verify tool', () => {
       ];
 
       for (const verifier of verifiers) {
-        const mockResponse = mockCallbackVerifyResponse(12345, true);
-
-        mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-          const client = {
-            callbacks: {
-              verify: vi.fn().mockResolvedValue(mockResponse),
-            },
-          };
-          return apiCall(client);
-        });
+        mockClient.executeRawWithRetry.mockResolvedValue(
+          mockCallbackSingleRawResponse({ callbackid: 12345, verified: true })
+        );
 
         const result = await callbackVerifyTool.execute(
           {
@@ -93,16 +103,9 @@ describe('callback_verify tool', () => {
     });
 
     it('should return verified status after successful verification', async () => {
-      const mockResponse = mockCallbackVerifyResponse(67890, true);
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 67890, verified: true })
+      );
 
       const result = await callbackVerifyTool.execute(
         {
@@ -123,16 +126,9 @@ describe('callback_verify tool', () => {
       const callbackIds = [12345, 67890, 11111, 99999];
 
       for (const callbackId of callbackIds) {
-        const mockResponse = mockCallbackVerifyResponse(callbackId, true);
-
-        mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-          const client = {
-            callbacks: {
-              verify: vi.fn().mockResolvedValue(mockResponse),
-            },
-          };
-          return apiCall(client);
-        });
+        mockClient.executeRawWithRetry.mockResolvedValue(
+          mockCallbackSingleRawResponse({ callbackid: callbackId, verified: true })
+        );
 
         const result = await callbackVerifyTool.execute(
           {
@@ -151,13 +147,10 @@ describe('callback_verify tool', () => {
 
   describe('verification errors', () => {
     it('should handle invalid verifier error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockCallbackInvalidVerifierError()),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 400,
+        error: mockCallbackInvalidVerifierError().error,
       });
 
       await expect(
@@ -173,13 +166,10 @@ describe('callback_verify tool', () => {
     });
 
     it('should handle already verified callback error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockCallbackAlreadyVerifiedError(12345)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 400,
+        error: mockCallbackAlreadyVerifiedError(12345).error,
       });
 
       await expect(
@@ -195,13 +185,10 @@ describe('callback_verify tool', () => {
     });
 
     it('should handle callback not found error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockCallbackNotFoundError(99999)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 404,
+        error: mockCallbackNotFoundError(99999).error,
       });
 
       await expect(
@@ -217,13 +204,10 @@ describe('callback_verify tool', () => {
     });
 
     it('should handle expired verifier error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockBadRequestError('Verification code has expired')),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 400,
+        error: mockBadRequestError('Verification code has expired').error,
       });
 
       await expect(
@@ -241,13 +225,10 @@ describe('callback_verify tool', () => {
 
   describe('error handling', () => {
     it('should handle unauthorized error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockUnauthorizedError()),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 401,
+        error: mockUnauthorizedError().error,
       });
 
       await expect(
@@ -263,13 +244,10 @@ describe('callback_verify tool', () => {
     });
 
     it('should handle forbidden error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockForbiddenError('callback')),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 403,
+        error: mockForbiddenError('callback').error,
       });
 
       await expect(
@@ -285,13 +263,10 @@ describe('callback_verify tool', () => {
     });
 
     it('should handle rate limit error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockRateLimitError(60)),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 429,
+        error: mockRateLimitError(60).error,
       });
 
       await expect(
@@ -307,13 +282,10 @@ describe('callback_verify tool', () => {
     });
 
     it('should handle server error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockServerError()),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 500,
+        error: mockServerError().error,
       });
 
       await expect(
@@ -329,7 +301,7 @@ describe('callback_verify tool', () => {
     });
 
     it('should handle network timeout', async () => {
-      mockClient.executeWithRetry.mockRejectedValueOnce(mockNetworkTimeoutError());
+      mockClient.executeRawWithRetry.mockRejectedValueOnce(mockNetworkTimeoutError());
 
       await expect(
         callbackVerifyTool.execute(
@@ -344,13 +316,10 @@ describe('callback_verify tool', () => {
     });
 
     it('should handle invalid account error', async () => {
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockInvalidAccountError('ABC123')),
-          },
-        };
-        return apiCall(client);
+      mockClient.executeRawWithRetry.mockResolvedValue({
+        ok: false,
+        status: 403,
+        error: mockInvalidAccountError('ABC123').error,
       });
 
       await expect(
@@ -433,16 +402,9 @@ describe('callback_verify tool', () => {
   describe('edge cases', () => {
     it('should handle very long verifier codes', async () => {
       const longVerifier = 'a'.repeat(256);
-      const mockResponse = mockCallbackVerifyResponse(12345, true);
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 12345, verified: true })
+      );
 
       const result = await callbackVerifyTool.execute(
         {
@@ -457,16 +419,9 @@ describe('callback_verify tool', () => {
     });
 
     it('should handle verifiers with special characters', async () => {
-      const mockResponse = mockCallbackVerifyResponse(12345, true);
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 12345, verified: true })
+      );
 
       const result = await callbackVerifyTool.execute(
         {
@@ -482,16 +437,9 @@ describe('callback_verify tool', () => {
 
     it('should handle very large callback IDs', async () => {
       const largeId = 999999999;
-      const mockResponse = mockCallbackVerifyResponse(largeId, true);
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: largeId, verified: true })
+      );
 
       const result = await callbackVerifyTool.execute(
         {
@@ -506,16 +454,9 @@ describe('callback_verify tool', () => {
     });
 
     it('should handle case-sensitive verifier codes', async () => {
-      const mockResponse = mockCallbackVerifyResponse(12345, true);
-
-      mockClient.executeWithRetry.mockImplementation(async (operation, apiCall) => {
-        const client = {
-          callbacks: {
-            verify: vi.fn().mockResolvedValue(mockResponse),
-          },
-        };
-        return apiCall(client);
-      });
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 12345, verified: true })
+      );
 
       const result = await callbackVerifyTool.execute(
         {
@@ -527,6 +468,24 @@ describe('callback_verify tool', () => {
       );
 
       expect(result.success).toBe(true);
+    });
+
+    it('should report unverified when the API says verification did not take', async () => {
+      mockClient.executeRawWithRetry.mockResolvedValue(
+        mockCallbackSingleRawResponse({ callbackid: 12345, verified: false })
+      );
+
+      const result = await callbackVerifyTool.execute(
+        {
+          accountId: 'ABC123',
+          callbackId: 12345,
+          verifier: 'valid-code',
+        },
+        mockClient as any
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.verified).toBe(false);
     });
   });
 });
