@@ -42,7 +42,19 @@ EXAMPLE PROMPTS:
 RETURNS:
 User object: id, email, firstName, lastName,
 businessMemberships: [{id, name, accountId, role}],
-phoneNumbers[], addresses[], profession, links: {me}.`,
+roles: [{role, userId, accountId, systemId}],
+phoneNumbers[], addresses[], profession, links: {me}.
+
+RESOLVING staffid (IMPORTANT for expense/invoice writes):
+FreshBooks has TWO id families and they are not interchangeable.
+- roles[].userId is the PER-ACCOUNT user id. This is the value the legacy
+  /accounting endpoints expect as staffid. It is small (the account owner is
+  usually 1) and differs per account.
+- the top-level id is the GLOBAL identity id, used by /timetracking and /auth.
+  Passing it as a staffid fails with "Invalid value 'N' for field 'staffid'".
+To get a staffid: match roles[].accountId to the account you're working on and
+use that entry's userId. A user in several businesses has a different one for
+each, so never carry a staffid across accounts.`,
 
   inputSchema: UserMeInputSchema,
   outputSchema: UserMeOutputSchema,

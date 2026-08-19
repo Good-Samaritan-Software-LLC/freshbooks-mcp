@@ -38,6 +38,16 @@ export class ErrorMapper {
     const errorCode = fbError.error?.code || "UNKNOWN";
     const mapping = ERROR_MAPPINGS[errorCode] || DEFAULT_MAPPING;
 
+    // FreshBooks sometimes names the offending field only in prose, so recover
+    // it from the message when the structured property is absent.
+    const field =
+      fbError.error?.field ?? extractFieldFromMessage(fbError.error?.message);
+
+    // An account-scoped ID that didn't resolve gets a suggestion explaining the
+    // wrong-business case, which the generic mapping cannot express.
+    const suggestion =
+      getAccountScopedIdSuggestion(field) ?? mapping.getSuggestion(fbError.error);
+
     const mcpError: MCPError = Object.assign(
       new Error(mapping.getMessage(fbError.error)),
       {
@@ -47,13 +57,13 @@ export class ErrorMapper {
           freshbooksError: {
             code: fbError.error?.code || "UNKNOWN",
             message: fbError.error?.message || "Unknown error",
-            field: fbError.error?.field,
+            field,
             errno: fbError.error?.errno,
             details: fbError.error?.details,
           },
           context,
           recoverable: mapping.recoverable,
-          suggestion: mapping.getSuggestion(fbError.error),
+          suggestion,
           retryAfter: fbError.retryAfter,
         } as MCPErrorData,
       }
@@ -541,3 +551,82 @@ const DEFAULT_MAPPING: ErrorMapping = {
   getSuggestion: () =>
     "Please try again. If the issue persists, check the error details.",
 };
+
+/**
+ * FreshBooks IDs that are scoped to ONE business/account.
+ *
+ * A user who belongs to several businesses has a different value for each of
+ * these per business. Passing a value from business A while operating on
+ * business B produces a bare "Invalid value 'N' for field 'X'" with no hint
+ * that the ID is simply from the wrong place — which is exactly what makes it
+ * so hard to debug. Each entry says how to obtain the right value.
+ */
+const ACCOUNT_SCOPED_ID_FIELDS: Record<string, { label: string; howToFind: string }> = {
+  staffid: {
+    label: "staff member",
+    howToFind:
+      "call user_me and use roles[].userId for the entry whose accountId matches this account — " +
+      "that per-account user id IS the staffid. Do NOT use the top-level identity id; the two " +
+      "ID families are not interchangeable",
+  },
+  clientid: {
+    label: "client",
+    howToFind: "call client_list on THIS account and use the id from the result",
+  },
+  projectid: {
+    label: "project",
+    howToFind: "call project_list on THIS account and use the id from the result",
+  },
+  categoryid: {
+    label: "expense category",
+    howToFind: "call expensecategory_list on THIS account and use the id from the result",
+  },
+  vendorid: {
+    label: "vendor",
+    howToFind: "call billvendor_list on THIS account and use the id from the result",
+  },
+  itemid: {
+    label: "item",
+    howToFind: "call item_list on THIS account and use the id from the result",
+  },
+  taxid: {
+    label: "tax",
+    howToFind: "read the tax id from an existing invoice via invoice_list on THIS account",
+  },
+};
+
+/**
+ * Pull a field name out of a FreshBooks message when the API didn't populate
+ * the structured `field` property.
+ *
+ * FreshBooks is inconsistent here: some errors arrive with `error.field` set,
+ * others only embed it in prose — "Invalid value '373234' for field 'staffid'."
+ * Without this, those fall through to the default mapping and the caller gets
+ * "Unexpected error", which is what a real multi-business customer hit.
+ */
+export function extractFieldFromMessage(message?: string): string | undefined {
+  if (!message) return undefined;
+  const match = message.match(/for field\s+['"`]?([a-z_]+)['"`]?/i);
+  return match?.[1]?.toLowerCase();
+}
+
+/**
+ * An actionable suggestion for an account-scoped ID that didn't resolve, or
+ * undefined when the field isn't one of them.
+ *
+ * The wrong-business case is called out first because it is by far the most
+ * common cause: the ID is usually valid — just not here.
+ */
+export function getAccountScopedIdSuggestion(field?: string): string | undefined {
+  if (!field) return undefined;
+  const entry = ACCOUNT_SCOPED_ID_FIELDS[field.toLowerCase()];
+  if (!entry) return undefined;
+
+  return (
+    `This ${entry.label} ID isn't valid for the account you're working in. ` +
+    `IDs like this are per-business, so a value carried over from another ` +
+    `business (or an earlier conversation) will be rejected here even though ` +
+    `it looks correct. To get the right one, ${entry.howToFind}. ` +
+    `Use user_me to confirm which account you're operating on.`
+  );
+}

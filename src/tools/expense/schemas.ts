@@ -51,7 +51,15 @@ export const ExpenseSchema = z.object({
 export const ExpenseCreateInputSchema = z.object({
   accountId: z.string().describe('FreshBooks account ID'),
   categoryId: z.number().int().positive().describe('Expense category ID (required)'),
-  staffId: z.number().int().positive().describe('Staff member ID (required)'),
+  staffId: z
+    .number()
+    .int()
+    .positive()
+    .describe(
+      'Staff member ID (required). This is the PER-ACCOUNT user id, not the global identity id. ' +
+        'Get it from user_me: the entry in roles[] whose accountId matches this account, then its userId. ' +
+        'It differs per account, so never reuse one from another business.',
+    ),
   date: z.string().describe('Expense date (YYYY-MM-DD)'),
   amount: z.object({
     amount: z.string().describe('Expense amount as decimal string'),
