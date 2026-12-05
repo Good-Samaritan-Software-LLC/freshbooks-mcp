@@ -15,6 +15,8 @@ import { ErrorHandler } from '../../errors/error-handler.js';
 import { ToolContext } from '../../errors/types.js';
 import { logger } from '../../utils/logger.js';
 import { toLocalMidnightDate, daysBetween } from '../../utils/dates.js';
+import { IncludesQueryBuilder } from '../base-tool.js';
+import { toSdkLine, existingLineToSdkLine } from './lines.js';
 
 /**
  * Tool definition for invoice_update
@@ -43,7 +45,11 @@ UPDATABLE FIELDS:
   createDate isn't also provided)
 - dueOffsetDays: Days after the invoice date payment is due (alternative to dueDate)
 - currencyCode: Currency code
-- lines: Replace line items (replaces ALL existing lines)
+- lines: REPLACE line items. Every existing line not in this list is deleted
+  (an expense line left out is unlinked from the invoice)
+- addLines: APPEND line items and keep every existing line (the current lines
+  are read and re-sent). Use this to add an expense to an existing invoice.
+  Cannot be combined with lines
 - notes: Invoice notes
 - terms: Payment terms
 - status: Invoice status — only 'draft', 'sent', 'viewed', 'disputed' can be
@@ -53,7 +59,21 @@ UPDATABLE FIELDS:
 
 PARTIAL UPDATES:
 Only include fields you want to change. Omitted fields remain unchanged.
-Note: Setting lines will REPLACE all existing line items.
+Note: Setting lines will REPLACE all existing line items. To add a line
+without losing the others, use addLines.
+
+LINE ITEMS (lines / addLines):
+- name, qty, unitCost: { amount, code } (name and unitCost required)
+- Optional: description, taxName1/taxAmount1, taxName2/taxAmount2
+- expenseId: bill an unbilled expense on this line (type is set to 1)
+- type: 0 = normal line, 1 = expense line. Usually omit
+
+BILLING AN EXPENSE ON AN EXISTING INVOICE:
+1. expense_list with the client's clientId; unbilled expenses have no
+   invoiceId (status 1). The status filter is not applied by FreshBooks.
+2. invoice_update with addLines: [{ expenseId, name: <vendor or label>,
+   description, qty: 1, unitCost: { amount: <expense amount>, code } }].
+   name and unitCost are required; FreshBooks does not fill them in.
 
 RETURNS:
 Updated invoice: id, invoiceNumber, customerId, createDate, dueDate, dueOffsetDays,
@@ -63,7 +83,8 @@ status, paymentStatus, currencyCode, lines[], notes, terms, updated.
 EXAMPLES:
 - "Update invoice 123's due date to next month"
 - "Change invoice 456 status to sent"
-- "Apply a 10% discount to invoice 789"`,
+- "Apply a 10% discount to invoice 789"
+- "Add expense 555 to invoice 123"`,
 
   inputSchema: InvoiceUpdateInputSchema,
   outputSchema: InvoiceSingleOutputSchema,
@@ -82,7 +103,43 @@ EXAMPLES:
         input: z.infer<typeof InvoiceUpdateInputSchema>,
         _context: ToolContext
       ) => {
-        const { accountId, invoiceId, lines, ...invoiceData } = input;
+        const { accountId, invoiceId, lines, addLines, ...invoiceData } = input;
+
+        if (lines && addLines) {
+          throw ErrorHandler.createValidationError(
+            'Use either lines (replace every line) or addLines (append and keep the existing lines), not both',
+            { tool: 'invoice_update', accountId, entityId: invoiceId }
+          );
+        }
+
+        // One read of the current invoice, shared by the dueDate derivation
+        // and addLines. Lines are only returned when included explicitly.
+        type CurrentInvoice = {
+          createDate?: string | Date;
+          currencyCode?: string;
+          lines?: Parameters<typeof existingLineToSdkLine>[0][];
+        };
+        let currentInvoice: CurrentInvoice | undefined;
+        const fetchCurrent = async (): Promise<CurrentInvoice> => {
+          if (currentInvoice) {
+            return currentInvoice;
+          }
+          const current = await client.executeWithRetry(
+            'invoice_update',
+            async (fbClient) => {
+              const queryBuilders = addLines
+                ? [new IncludesQueryBuilder().includes('lines')]
+                : undefined;
+              const response = await fbClient.invoices.single(accountId, String(invoiceId), queryBuilders);
+              if (!response.ok) {
+                throw response.error;
+              }
+              return response.data;
+            }
+          );
+          currentInvoice = ((current as { invoice?: CurrentInvoice }).invoice ?? current) as CurrentInvoice;
+          return currentInvoice;
+        };
 
         logger.debug('Updating invoice', {
           accountId,
@@ -111,18 +168,7 @@ EXAMPLES:
         } else if (invoiceData.dueDate !== undefined) {
           let baseDate: string | Date | undefined = invoiceData.createDate;
           if (baseDate === undefined) {
-            const current = await client.executeWithRetry(
-              'invoice_update',
-              async (fbClient) => {
-                const response = await fbClient.invoices.single(accountId, String(invoiceId));
-                if (!response.ok) {
-                  throw response.error;
-                }
-                return response.data;
-              }
-            );
-            const currentInvoice = (current as { invoice?: { createDate?: string | Date } }).invoice ?? current;
-            baseDate = (currentInvoice as { createDate?: string | Date }).createDate;
+            baseDate = (await fetchCurrent()).createDate;
           }
           if (baseDate !== undefined) {
             updates.dueOffsetDays = daysBetween(baseDate, invoiceData.dueDate);
@@ -148,20 +194,30 @@ EXAMPLES:
         if (invoiceData.discountPercentage !== undefined) {
           updates.discountValue = String(invoiceData.discountPercentage);
         }
+        // FreshBooks replaces ALL lines on a PUT: "the request payload must
+        // contain all the lines of the invoice that you wish to remain"
+        // (https://www.freshbooks.com/api/invoices). `lines` is that replace;
+        // `addLines` re-sends the current lines with the new ones appended.
         if (lines && lines.length > 0) {
-          updates.lines = lines.map((line) => ({
-            name: line.name,
-            description: line.description || '',
-            qty: line.qty || 1,
-            unitCost: {
-              amount: line.unitCost.amount,
-              code: line.unitCost.code || invoiceData.currencyCode || 'USD',
-            },
-            taxName1: line.taxName1 || null,
-            taxAmount1: line.taxAmount1 || null,
-            taxName2: line.taxName2 || null,
-            taxAmount2: line.taxAmount2 || null,
-          }));
+          updates.lines = lines.map((line) =>
+            toSdkLine(line, invoiceData.currencyCode || 'USD')
+          );
+        }
+        if (addLines) {
+          const current = await fetchCurrent();
+          if (!Array.isArray(current.lines)) {
+            // Never PUT a partial list: without the current lines the update
+            // would delete them.
+            throw ErrorHandler.createValidationError(
+              'Could not read the invoice\'s current lines, so addLines was not applied (it would have removed them). Retry, or read the invoice with invoice_single and send the full list with lines',
+              { tool: 'invoice_update', accountId, entityId: invoiceId }
+            );
+          }
+          const currencyCode = invoiceData.currencyCode || current.currencyCode || 'USD';
+          updates.lines = [
+            ...current.lines.map((line) => existingLineToSdkLine(line, currencyCode)),
+            ...addLines.map((line) => toSdkLine(line, currencyCode)),
+          ];
         }
 
         const result = await client.executeWithRetry(

@@ -172,6 +172,9 @@ export const LineItemSchema = z.object({
     amount: z.string(),
     code: z.string(),
   }).nullable().optional().describe('Second tax amount'),
+  lineId: z.number().optional().describe('Line ID (read only)'),
+  type: z.number().nullable().optional().describe('Line type: 0 = normal, 1 = rebilled expense'),
+  expenseId: z.number().nullable().optional().describe('Linked expense ID on an expense line (0 or null on a normal line)'),
 });
 
 /**
@@ -213,21 +216,57 @@ export const InvoiceSchema = z.object({
 });
 
 /**
+ * Invoice line types (SDK LineType: normal = 0, billing = 1).
+ * FreshBooks docs: "The invoice line type determines whether a line is an
+ * amount or whether it refers to an unbilled expense." Type 1 is the
+ * rebilled-expense line and must carry an expenseid.
+ */
+export const LINE_TYPE_NORMAL = 0;
+export const LINE_TYPE_EXPENSE = 1;
+
+/**
  * Input schema for creating a line item
  */
-export const LineItemCreateSchema = z.object({
-  name: z.string().min(1).describe('Line item name (required)'),
-  description: z.string().optional().describe('Line item description'),
-  qty: z.number().min(0).default(1).describe('Quantity'),
-  unitCost: z.object({
-    amount: z.string().describe('Unit price amount'),
-    code: z.string().optional().describe('Currency code'),
-  }).describe('Unit cost/price'),
-  taxName1: z.string().optional().describe('First tax name'),
-  taxAmount1: z.string().optional().describe('First tax percentage'),
-  taxName2: z.string().optional().describe('Second tax name'),
-  taxAmount2: z.string().optional().describe('Second tax percentage'),
-});
+export const LineItemCreateSchema = z
+  .object({
+    name: z.string().min(1).describe('Line item name (required). For an expense line, use the expense vendor or a short label'),
+    description: z.string().optional().describe('Line item description'),
+    qty: z.number().min(0).default(1).describe('Quantity'),
+    unitCost: z.object({
+      amount: z.string().describe('Unit price amount'),
+      code: z.string().optional().describe('Currency code'),
+    }).describe('Unit cost/price. For an expense line, the amount to bill for the expense (normally the expense amount, plus any markup)'),
+    taxName1: z.string().optional().describe('First tax name'),
+    taxAmount1: z.string().optional().describe('First tax percentage'),
+    taxName2: z.string().optional().describe('Second tax name'),
+    taxAmount2: z.string().optional().describe('Second tax percentage'),
+    expenseId: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe('ID of an unbilled expense to bill on this line (from expense_list). Links the expense to the invoice; type is set to 1 automatically'),
+    type: z
+      .union([z.literal(LINE_TYPE_NORMAL), z.literal(LINE_TYPE_EXPENSE)])
+      .optional()
+      .describe('Line type: 0 = normal line, 1 = rebilled expense line (requires expenseId). Usually omit it: it defaults to 1 when expenseId is given, otherwise a normal line'),
+  })
+  .superRefine((line, ctx) => {
+    if (line.type === LINE_TYPE_EXPENSE && line.expenseId === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expenseId'],
+        message: 'An expense line (type 1) requires expenseId. Find unbilled expenses with expense_list',
+      });
+    }
+    if (line.type === LINE_TYPE_NORMAL && line.expenseId !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['type'],
+        message: 'expenseId can only be used on an expense line (type 1). Omit type or set it to 1',
+      });
+    }
+  });
 
 /**
  * Input schema for creating an invoice
@@ -239,7 +278,7 @@ export const InvoiceCreateInputSchema = z.object({
   dueDate: z.string().optional().describe('Payment due date (YYYY-MM-DD). The API stores due dates as due_offset_days relative to the invoice date; the offset is derived automatically (due_date itself is read-only on the wire)'),
   dueOffsetDays: z.number().int().min(0).optional().describe('Days after the invoice date the payment is due (alternative to dueDate; wins if both are given)'),
   currencyCode: z.string().default('USD').optional().describe('Currency code'),
-  lines: z.array(LineItemCreateSchema).min(1).describe('Invoice line items (at least one required)'),
+  lines: z.array(LineItemCreateSchema).min(1).describe('Invoice line items (at least one required). A line with expenseId bills that unbilled expense'),
   notes: z.string().optional().describe('Invoice notes/memo'),
   terms: z.string().optional().describe('Payment terms'),
   // LIVE-VERIFIED (2026-06-04): the API's discount_value is a PERCENTAGE of the
@@ -266,7 +305,15 @@ export const InvoiceUpdateInputSchema = z.object({
   dueDate: z.string().optional().describe('Payment due date (YYYY-MM-DD). Stored by the API as due_offset_days relative to the invoice date; the offset is derived automatically (reads the invoice first when createDate is not also provided)'),
   dueOffsetDays: z.number().int().min(0).optional().describe('Days after the invoice date the payment is due (alternative to dueDate; wins if both are given)'),
   currencyCode: z.string().optional().describe('Currency code'),
-  lines: z.array(LineItemCreateSchema).optional().describe('Invoice line items'),
+  lines: z
+    .array(LineItemCreateSchema)
+    .optional()
+    .describe('REPLACES every existing line on the invoice with this list. Lines left out are deleted (expense lines left out are unlinked). To add lines and keep the existing ones, use addLines instead'),
+  addLines: z
+    .array(LineItemCreateSchema)
+    .min(1)
+    .optional()
+    .describe('Lines to APPEND. The invoice\'s current lines are read and re-sent with these added, so nothing is lost. Use this to bill an expense on an existing invoice. Cannot be combined with lines'),
   notes: z.string().optional().describe('Invoice notes/memo'),
   terms: z.string().optional().describe('Payment terms'),
   status: InvoiceWriteStatusEnum.optional().describe(

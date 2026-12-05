@@ -259,6 +259,26 @@ Create a new invoice with line items, payment terms, and client details. At leas
 | taxAmount1 | string | No | - | First tax percentage |
 | taxName2 | string | No | - | Second tax name |
 | taxAmount2 | string | No | - | Second tax percentage |
+| expenseId | number | No | - | Unbilled expense to bill on this line. Sets type to 1 |
+| type | 0 \| 1 | No | - | 0 = normal line, 1 = rebilled expense line (requires expenseId) |
+
+#### Billing an unbilled expense
+
+FreshBooks bills an expense through an invoice line with `type: 1` and the expense's ID
+([FreshBooks API: Invoices](https://www.freshbooks.com/api/invoices), "Create Invoice With An
+Unbilled Expense"). Find unbilled expenses with `expense_list` (filter by `clientId`; unbilled
+expenses have no `invoiceId`), then add a line per expense. `name` and `unitCost` are still
+required: the documented example supplies them, so set them from the expense (vendor, amount).
+
+```json
+{
+  "name": "ABZ Creatives",
+  "description": "Jul 5, 2021 - Paid social media campaign",
+  "qty": 1,
+  "unitCost": { "amount": "200.00", "code": "CAD" },
+  "expenseId": 567
+}
+```
 
 ### Input Example
 
@@ -343,10 +363,16 @@ Modify fields of an existing invoice. Only draft invoices can be fully updated. 
 | createDate | string | No | Invoice date (YYYY-MM-DD) |
 | dueDate | string | No | Payment due date (YYYY-MM-DD) |
 | currencyCode | string | No | Currency code |
-| lines | LineItem[] | No | Invoice line items |
+| lines | LineItem[] | No | REPLACES every existing line. Lines left out are deleted |
+| addLines | LineItem[] | No | Appends lines and keeps the existing ones (reads the invoice first). Cannot be combined with `lines` |
 | notes | string | No | Invoice notes/memo |
 | terms | string | No | Payment terms |
 | discountPercentage | number | No | Discount as a PERCENT of the subtotal (e.g. 10 = 10% off; not a dollar amount) |
+
+FreshBooks replaces all lines on update: "When updating lines with a PUT request, the request
+payload must contain all the lines of the invoice that you wish to remain"
+([FreshBooks API: Invoices](https://www.freshbooks.com/api/invoices)). Use `addLines` to add a
+line, such as an expense line, without losing the others.
 
 ### Input Example
 

@@ -11,6 +11,7 @@ import { ErrorHandler } from '../../errors/error-handler.js';
 import { ToolContext } from '../../errors/types.js';
 import { logger } from '../../utils/logger.js';
 import { toLocalMidnightDate, daysBetween } from '../../utils/dates.js';
+import { toSdkLine } from './lines.js';
 
 /**
  * Tool definition for invoice_create
@@ -40,6 +41,19 @@ Optional per line:
 - description: Additional details
 - taxName1, taxAmount1: First tax
 - taxName2, taxAmount2: Second tax
+- expenseId: Bill an unbilled expense on this line (see BILLING EXPENSES)
+- type: 0 = normal line, 1 = expense line. Usually omit: set to 1 when expenseId is given
+
+BILLING EXPENSES:
+1. Call expense_list with the client's clientId. Unbilled expenses are the ones
+   with no invoiceId (status 1, "outstanding"). Expenses with an invoiceId are
+   already billed. The status filter is not applied by FreshBooks, so check
+   invoiceId on each result.
+2. Add one line per expense: { expenseId, name: <vendor or label>,
+   description: <date and notes>, qty: 1, unitCost: { amount: <expense amount>,
+   code } }. name and unitCost are still required; FreshBooks does not fill
+   them in from the expense. Add the expense's markup to the amount if it has one.
+3. FreshBooks links the expense to the invoice and marks it invoiced.
 
 OPTIONAL:
 - createDate: Invoice date (YYYY-MM-DD, defaults to today)
@@ -60,7 +74,8 @@ status (1=draft), paymentStatus, currencyCode, lines[], notes, terms, updated.
 EXAMPLES:
 - "Create an invoice for client 123 for $500 consulting"
 - "Bill client 456 for 10 hours at $150/hour"
-- "New invoice with two line items"`,
+- "New invoice with two line items"
+- "Invoice client 123 for their unbilled expenses"`,
 
   inputSchema: InvoiceCreateInputSchema,
   outputSchema: InvoiceSingleOutputSchema,
@@ -95,19 +110,9 @@ EXAMPLES:
           // Default to a local `new Date()` (not a UTC date string) for the same reason.
           createDate: toLocalMidnightDate(invoiceData.createDate) || new Date(),
           currencyCode: invoiceData.currencyCode || 'USD',
-          lines: invoiceData.lines.map((line) => ({
-            name: line.name,
-            description: line.description || '',
-            qty: line.qty || 1,
-            unitCost: {
-              amount: line.unitCost.amount,
-              code: line.unitCost.code || invoiceData.currencyCode || 'USD',
-            },
-            taxName1: line.taxName1 || null,
-            taxAmount1: line.taxAmount1 || null,
-            taxName2: line.taxName2 || null,
-            taxAmount2: line.taxAmount2 || null,
-          })),
+          lines: invoiceData.lines.map((line) =>
+            toSdkLine(line, invoiceData.currencyCode || 'USD')
+          ),
         };
 
         // LIVE-VERIFIED: `due_date` is READ-ONLY on the wire (403 errno 1038

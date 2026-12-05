@@ -44,6 +44,11 @@ EXAMPLE PROMPTS:
 - "What expenses do I have for client ABC?"
 - "Show outstanding expenses that haven't been invoiced yet"
 
+BILLING EXPENSES TO A CLIENT:
+FreshBooks does not apply the status filter, so filter by clientId and pick
+the expenses with no invoiceId: those are unbilled. Bill one by adding a line
+with its expenseId to invoice_create (lines) or invoice_update (addLines).
+
 RETURNS:
 Array of expenses with fields: id, categoryId, staffId, date (ISO 8601),
 amount: {amount, code}, vendor, notes, clientId, projectId, invoiceId,
